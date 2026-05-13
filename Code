@@ -1,0 +1,272 @@
+import pandas as pd
+import random
+import os
+import time
+import sys
+from datetime import datetime
+
+# Asegurar librerías
+try:
+    from openpyxl import load_workbook
+    from openpyxl.styles import PatternFill, Border, Side, Alignment, Font
+except ImportError:
+    os.system('pip install openpyxl')
+    from openpyxl import load_workbook
+    from openpyxl.styles import PatternFill, Border, Side, Alignment, Font
+
+def obtener_gradiente(n):
+    """Genera una lista de N colores en gradiente (de naranja fuerte a crema pálido)"""
+    if n == 1:
+        return ["FFB266"]
+    colores = []
+    for i in range(n):
+        factor = i / (n - 1)
+        r = 255
+        g = int(140 + (105 * factor))
+        b = int(0 + (220 * factor))
+        colores.append(f"{r:02X}{g:02X}{b:02X}")
+    return colores
+
+def distribuir_separacion_maxima(elementos, n_rep, total_espacio=60):
+    """Distribuye las réplicas maximizando la distancia espacial entre ellas."""
+    if len(elementos) == 0: return ['Agua'] * total_espacio
+    
+    # 1. Distribución en bloques para separación macroscópica
+    tamano_bloque = total_espacio // n_rep
+    bloques = [[] for _ in range(n_rep)]
+
+    for elem in elementos:
+        for i in range(n_rep):
+            bloques[i].append(elem)
+
+    # Rellenar cada bloque con 'Agua' y barajar
+    for i in range(n_rep):
+        sobrantes = tamano_bloque - len(bloques[i])
+        bloques[i].extend(['Agua'] * sobrantes)
+        random.shuffle(bloques[i])
+
+    # Unir la lista
+    items = []
+    for b in bloques:
+        items.extend(b)
+
+    # 2. Resolución de conflictos 2D (evitar que queden juntas en los bordes de los bloques)
+    # Mapeo imaginario de 6 filas x 10 columnas
+    def adyacentes(idx):
+        r, c = divmod(idx, 10)
+        ady = []
+        if r > 0: ady.append(idx - 10) # Arriba
+        if r < 5: ady.append(idx + 10) # Abajo
+        if c > 0: ady.append(idx - 1)  # Izquierda
+        if c < 9: ady.append(idx + 1)  # Derecha
+        return ady
+
+    # Intentar corregir adyacencias hasta 100 veces
+    for _ in range(100):
+        conflictos = 0
+        for i in range(total_espacio):
+            if items[i] == 'Agua': 
+                continue # El agua sí puede estar junta
+            
+            ady = adyacentes(i)
+            for a in ady:
+                if items[i] == items[a]:
+                    conflictos += 1
+                    # Intercambiar con un elemento aleatorio que resuelva el conflicto
+                    for _ in range(20):
+                        swap_idx = random.randint(0, total_espacio - 1)
+                        if items[swap_idx] != items[i] and items[swap_idx] != 'Agua':
+                            items[i], items[swap_idx] = items[swap_idx], items[i]
+                            break
+        if conflictos == 0:
+            break # Placa perfecta sin réplicas adyacentes
+
+    return items
+
+def generar_placa_excel():
+    # 1. Ruta del archivo (Ajustada para sincronización con OneDrive/SharePoint)
+    # IMPORTANTE: Revisa que "OneDrive - UMA" sea el nombre exacto de tu carpeta
+    ruta_archivo = r"C:\Users\aalar\OneDrive - Universidad de Málaga\Distribución placas .xlsx"
+    
+    filas = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']
+    columnas = range(1, 13)
+
+    # 2. Elegir tipo de ensayo
+    print("\n--- CONFIGURACIÓN DEL ENSAYO ---")
+    while True:
+        tipo_ensayo = input("¿Qué tipo de ensayo vas a preparar?\n  [1] Diluciones\n  [2] Muestras (ej. WT, tau, etc.)\nElige una opción (1 o 2): ").strip()
+        if tipo_ensayo in ['1', '2']:
+            break
+        print("Error: Por favor, introduce '1' o '2'.\n")
+
+    # 3. Inputs de Réplicas
+    while True:
+        try:
+            n_rep = int(input("\n¿Cuántas réplicas por condición quieres? (Mínimo 1, Máximo 6): "))
+            if 1 <= n_rep <= 6: break
+            else: print("Error: Debe estar entre 1 y 6.\n")
+        except ValueError:
+            print("Error: Introduce un número entero.\n")
+
+    espacio_disponible_centro = 6 * 10 
+    elementos_ensayo = []
+    
+    # 4. Inputs de Elementos (Diluciones o Muestras)
+    if tipo_ensayo == '1':
+        while True:
+            try:
+                inicio = float(input("\nIntroduce el valor de la primera dilución (ej. -1): "))
+                fin = float(input("Introduce el valor de la última dilución (ej. -4): "))
+                paso = float(input("Introduce la separación entre diluciones (en positivo, ej. 1 o 0.5): "))
+                
+                actual = inicio
+                if inicio >= fin:
+                    while actual >= fin - 1e-9:
+                        elementos_ensayo.append(f"{actual:g}")
+                        actual -= paso
+                else:
+                    while actual <= fin + 1e-9:
+                        elementos_ensayo.append(f"{actual:g}")
+                        actual += paso
+
+                total_pocillos = len(elementos_ensayo) * n_rep
+                
+                if total_pocillos > espacio_disponible_centro:
+                    print(f"\n⚠️ WARNING: Hay más diluciones ({len(elementos_ensayo)}) de las que caben con {n_rep} réplicas. Vuelve a configurar.")
+                    elementos_ensayo = [] # Reiniciar lista para volver a pedir
+                elif len(elementos_ensayo) == 0:
+                    print("Error: Los parámetros introducidos no generan ninguna dilución.\n")
+                else:
+                    print(f"\n✅ Diluciones a distribuir: {', '.join(elementos_ensayo)}")
+                    break
+            except ValueError:
+                print("Error: Introduce valores numéricos válidos.\n")
+    
+    elif tipo_ensayo == '2':
+        while True:
+            muestras_raw = input("\nIntroduce los nombres de las muestras separados por comas (ej. WT, hIAPP, tau): ")
+            # Separar por comas y eliminar espacios en blanco sobrantes a los lados de cada nombre
+            elementos_ensayo = [m.strip() for m in muestras_raw.split(',') if m.strip()]
+            
+            total_pocillos = len(elementos_ensayo) * n_rep
+            
+            if total_pocillos > espacio_disponible_centro:
+                print(f"\n⚠️ WARNING: Tienes {len(elementos_ensayo)} muestras. Con {n_rep} réplicas ocupan {total_pocillos} pocillos, pero solo hay {espacio_disponible_centro} disponibles. Reduce las muestras.")
+            elif len(elementos_ensayo) == 0:
+                print("Error: No has introducido ninguna muestra válida.\n")
+            else:
+                print(f"\n✅ Muestras a distribuir: {', '.join(elementos_ensayo)}")
+                break
+
+    # 5. Bucle de Distribución y Previsualización
+    filas_centro = ['B', 'C', 'D', 'E', 'F', 'G']
+
+    while True:
+        placa = pd.DataFrame('Agua', index=filas, columns=columnas)
+
+        posiciones_blanco = random.sample(filas_centro, n_rep)
+        for f in posiciones_blanco:
+            placa.loc[f, 12] = 'Blanco'
+
+        # Llama al algoritmo de separación (funciona igual con strings que con números)
+        items_centro = distribuir_separacion_maxima(elementos_ensayo, n_rep, espacio_disponible_centro)
+
+        idx = 0
+        for f in filas_centro:
+            for c in range(2, 12):
+                placa.loc[f, c] = items_centro[idx]
+                idx += 1
+
+        print("\n" + "="*80)
+        print(" PREVISUALIZACIÓN DE LA PLACA ".center(80, "="))
+        print("="*80)
+        
+        print(placa.to_string()) 
+        
+        print("="*80 + "\n")
+        
+        sys.stdout.flush()
+        time.sleep(0.5)
+
+        respuesta = input("Revisa la tabla de arriba. ¿Te gusta esta distribución? (s = guardar en Excel / n = barajar de nuevo / c = cancelar): ").strip().lower()
+        
+        if respuesta == 's':
+            break 
+        elif respuesta == 'c':
+            print("\n❌ Operación cancelada. No se ha modificado el Excel.")
+            return 
+        else:
+            print("\n🔄 Generando una nueva distribución de máxima separación...\n")
+
+    # --- 6. EXPORTACIÓN Y FORMATO INTELIGENTE ---
+    nombre_hoja = datetime.now().strftime("Ensayo %d.%m.%y %Hh%M") 
+    print(f"\nGenerando Excel... Guardando la hoja '{nombre_hoja}' y aplicando formato...")
+
+    # Adaptación para ordenar textos vs números
+    try:
+        items_unicos = sorted(list(set(elementos_ensayo)), key=float, reverse=True)
+    except ValueError:
+        items_unicos = sorted(list(set(elementos_ensayo))) 
+        
+    colores_gradiente = obtener_gradiente(len(items_unicos))
+    mapa_colores = dict(zip(items_unicos, colores_gradiente))
+
+    try:
+        if os.path.exists(ruta_archivo):
+            with pd.ExcelWriter(ruta_archivo, engine='openpyxl', mode='a') as writer:
+                placa.to_excel(writer, sheet_name=nombre_hoja)
+        else:
+            with pd.ExcelWriter(ruta_archivo, engine='openpyxl') as writer:
+                placa.to_excel(writer, sheet_name=nombre_hoja)
+                
+        wb = load_workbook(ruta_archivo)
+        ws = wb[nombre_hoja]
+
+        azul_claro = PatternFill(start_color="DDEBF7", end_color="DDEBF7", fill_type="solid")
+        fondo_blanco = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+        borde_fino = Border(left=Side(style='thin'), right=Side(style='thin'),
+                            top=Side(style='thin'), bottom=Side(style='thin'))
+        centrado = Alignment(horizontal="center", vertical="center")
+        
+        fuente_normal = Font(name='Times New Roman', size=12)
+        fuente_negrita = Font(name='Times New Roman', size=12, bold=True)
+
+        for r in range(1, 10):
+            for c in range(1, 14):
+                celda = ws.cell(row=r, column=c)
+                celda.border = borde_fino
+                celda.alignment = centrado
+                celda.font = fuente_normal
+                
+                if r == 1 or c == 1:
+                    celda.font = fuente_negrita
+                    continue
+                
+                valor = str(celda.value) if celda.value else ""
+                
+                if valor == 'Blanco':
+                    celda.fill = fondo_blanco
+                elif valor in mapa_colores:
+                    hex_color = mapa_colores[valor]
+                    celda.fill = PatternFill(start_color=hex_color, end_color=hex_color, fill_type="solid")
+                elif r > 1 and c > 1:
+                    if r == 2 or r == 9 or c == 2 or c == 13:
+                        celda.fill = azul_claro
+
+        for col in range(1, 14):
+            letra_columna = ws.cell(row=1, column=col).column_letter
+            ws.column_dimensions[letra_columna].width = 10
+        for row in range(1, 10):
+            ws.row_dimensions[row].height = 20
+
+        wb.save(ruta_archivo)
+        print(f"✅ ¡Listo! La hoja '{nombre_hoja}' ha sido creada y guardada con éxito en tu Excel.")
+        
+    except PermissionError:
+        print("\n❌ ERROR: El archivo Excel está abierto. Ciérralo y vuelve a pulsar 's' en la próxima ejecución.")
+    except Exception as e:
+        print(f"\n❌ ERROR inesperado al guardar el Excel: {e}")
+
+# Ejecutar script
+if __name__ == "__main__":
+    generar_placa_excel()
